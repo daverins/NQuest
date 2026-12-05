@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 
 dotenv.config();
 
@@ -136,6 +136,367 @@ function getPaystackMode(secretKey: string): 'test' | 'live' | 'unconfigured' {
   return 'test';
 }
 
+function getCachedVerifiedPayment(
+  reference: string,
+  secretKey: string
+): VerifiedPaymentRecord | undefined {
+  const cached = verifiedPayments.get(reference);
+  if (!cached) return undefined;
+  const activeMode = getPaystackMode(secretKey);
+  if (activeMode !== 'unconfigured' && cached.mode !== activeMode) {
+    return undefined;
+  }
+  return cached;
+}
+
+interface FirebaseAppletConfig {
+  projectId: string;
+  firestoreDatabaseId: string;
+  apiKey: string;
+}
+
+let cachedFirebaseAppletConfig: FirebaseAppletConfig | null | undefined;
+function getFirebaseAppletConfig(): FirebaseAppletConfig | null {
+  if (cachedFirebaseAppletConfig !== undefined) return cachedFirebaseAppletConfig;
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+        projectId?: unknown;
+        firestoreDatabaseId?: unknown;
+        apiKey?: unknown;
+      };
+      if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        cachedFirebaseAppletConfig = {
+          projectId: parsed.projectId.trim(),
+          firestoreDatabaseId:
+            typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()
+              ? parsed.firestoreDatabaseId.trim()
+              : '(default)',
+          apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
+        };
+        return cachedFirebaseAppletConfig;
+      }
+    }
+  } catch {
+    // Ignore unreadable firebase config
+  }
+  cachedFirebaseAppletConfig = null;
+  return null;
+}
+
+let cachedFirebaseWebApiKey: string | null | undefined;
+function getFirebaseWebApiKey(): string | null {
+  if (cachedFirebaseWebApiKey !== undefined) return cachedFirebaseWebApiKey;
+  const fromEnv = (process.env.FIREBASE_WEB_API_KEY ?? '').trim();
+  if (fromEnv) {
+    cachedFirebaseWebApiKey = fromEnv;
+    return fromEnv;
+  }
+  const appletCfg = getFirebaseAppletConfig();
+  cachedFirebaseWebApiKey = appletCfg?.apiKey || null;
+  return cachedFirebaseWebApiKey;
+}
+
+interface GoogleServiceAccount {
+  client_email: string;
+  private_key: string;
+  token_uri?: string;
+}
+
+let cachedGoogleAccessToken: { token: string; expiresAt: number } | null = null;
+async function getFirestoreAdminAccessToken(): Promise<string | null> {
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON ?? '').trim();
+  if (!rawJson) return null;
+
+  const now = Date.now();
+  if (cachedGoogleAccessToken && cachedGoogleAccessToken.expiresAt > now + 60_000) {
+    return cachedGoogleAccessToken.token;
+  }
+
+  let sa: GoogleServiceAccount;
+  try {
+    const parsed = JSON.parse(rawJson) as Partial<GoogleServiceAccount>;
+    if (typeof parsed.client_email !== 'string' || typeof parsed.private_key !== 'string') {
+      return null;
+    }
+    sa = {
+      client_email: parsed.client_email,
+      private_key: parsed.private_key.replace(/\\n/g, '\n'),
+      token_uri:
+        typeof parsed.token_uri === 'string' && parsed.token_uri
+          ? parsed.token_uri
+          : 'https://oauth2.googleapis.com/token',
+    };
+  } catch {
+    return null;
+  }
+
+  const iat = Math.floor(now / 1000);
+  const exp = iat + 3600;
+  const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const claimB64 = Buffer.from(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/datastore',
+      aud: sa.token_uri,
+      iat,
+      exp,
+    })
+  ).toString('base64url');
+
+  const unsignedJwt = `${headerB64}.${claimB64}`;
+  const signature = crypto
+    .createSign('RSA-SHA256')
+    .update(unsignedJwt)
+    .sign(sa.private_key, 'base64url');
+  const assertion = `${unsignedJwt}.${signature}`;
+
+  try {
+    const tokenRes = await fetch(sa.token_uri!, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }),
+    });
+    if (!tokenRes.ok) return null;
+    const tokenData = (await tokenRes.json()) as { access_token?: string; expires_in?: number };
+    if (!tokenData.access_token) return null;
+    cachedGoogleAccessToken = {
+      token: tokenData.access_token,
+      expiresAt: now + (tokenData.expires_in ?? 3600) * 1000,
+    };
+    return tokenData.access_token;
+  } catch {
+    return null;
+  }
+}
+
+const ALL_LAND_IDS = [
+  'number',
+  'plus',
+  'minus',
+  'times',
+  'sharing',
+  'fraction',
+  'naira',
+  'clock',
+  'measuring',
+  'shape',
+] as const;
+
+/**
+ * Server-authoritative Firestore sync: persists a verified Paystack receipt and
+ * updates pass entitlements on /users/{uid} using the Firebase Service Account.
+ * Safe no-op when FIREBASE_SERVICE_ACCOUNT_JSON is not configured.
+ */
+async function syncVerifiedPaymentToFirestore(
+  uid: string,
+  record: VerifiedPaymentRecord
+): Promise<boolean> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid) || !isValidReference(record.reference)) {
+    return false;
+  }
+  const appletCfg = getFirebaseAppletConfig();
+  const accessToken = await getFirestoreAdminAccessToken();
+  if (!appletCfg || !accessToken) return false;
+
+  const baseDocsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    appletCfg.projectId
+  )}/databases/${encodeURIComponent(appletCfg.firestoreDatabaseId)}/documents`;
+  const authHeaders = {
+    Authorization: `Bearer ${accessToken}`,
+    'Content-Type': 'application/json',
+  };
+  const nowIso = new Date().toISOString();
+
+  try {
+    // 1. Write append-only receipt document (create-only via currentDocument.exists=false)
+    const receiptUrl = `${baseDocsUrl}/users/${encodeURIComponent(uid)}/receipts/${encodeURIComponent(
+      record.reference
+    )}?currentDocument.exists=false`;
+    await fetch(receiptUrl, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        fields: {
+          reference: { stringValue: record.reference },
+          ownerId: { stringValue: uid },
+          passType: { stringValue: record.passType },
+          passName: { stringValue: record.passName.slice(0, 120) },
+          targetLandId: { stringValue: (record.targetLandId ?? '').slice(0, 32) },
+          amountNaira: { integerValue: String(Math.max(0, Math.round(record.amountNaira))) },
+          creditAppliedNaira: {
+            integerValue: String(Math.max(0, Math.round(record.creditAppliedNaira))),
+          },
+          currency: { stringValue: 'NGN' },
+          email: { stringValue: (record.email ?? '').slice(0, 160) },
+          channel: { stringValue: (record.channel || 'card').slice(0, 32) },
+          paidAt: { stringValue: (record.paidAt || nowIso).slice(0, 64) },
+          expiresAt: { stringValue: (record.expiresAt ?? '').slice(0, 64) },
+          mode: { stringValue: record.mode === 'live' ? 'live' : 'test' },
+          createdAt: { timestampValue: nowIso },
+        },
+      }),
+    });
+
+    // 2. Read existing /users/{uid} doc so we merge unlockedLandIds safely
+    const userDocUrl = `${baseDocsUrl}/users/${encodeURIComponent(uid)}`;
+    const userGetRes = await fetch(userDocUrl, { method: 'GET', headers: authHeaders });
+    if (!userGetRes.ok) return false;
+    const userDoc = (await userGetRes.json()) as {
+      fields?: {
+        unlockedLandIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+        hasFullQuestPass?: { booleanValue?: boolean };
+        fullQuestExpiresAt?: { stringValue?: string };
+      };
+    };
+
+    const existingLands = new Set<string>(['number']);
+    const rawValues = userDoc.fields?.unlockedLandIds?.arrayValue?.values ?? [];
+    for (const v of rawValues) {
+      if (v.stringValue && (ALL_LAND_IDS as readonly string[]).includes(v.stringValue)) {
+        existingLands.add(v.stringValue);
+      }
+    }
+
+    let hasFullQuestPass = Boolean(userDoc.fields?.hasFullQuestPass?.booleanValue);
+    if (record.passType === 'full_quest') {
+      hasFullQuestPass = true;
+      for (const id of ALL_LAND_IDS) existingLands.add(id);
+    } else if (record.targetLandId) {
+      existingLands.add(record.targetLandId);
+    }
+
+    const patchUrl =
+      `${userDocUrl}?updateMask.fieldPaths=unlockedLandIds` +
+      `&updateMask.fieldPaths=hasFullQuestPass` +
+      `&updateMask.fieldPaths=fullQuestExpiresAt` +
+      `&updateMask.fieldPaths=updatedAt`;
+    const patchRes = await fetch(patchUrl, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        fields: {
+          unlockedLandIds: {
+            arrayValue: {
+              values: Array.from(existingLands).map((id) => ({ stringValue: id })),
+            },
+          },
+          hasFullQuestPass: { booleanValue: hasFullQuestPass },
+          fullQuestExpiresAt: {
+            stringValue: (record.expiresAt ?? userDoc.fields?.fullQuestExpiresAt?.stringValue ?? '').slice(
+              0,
+              64
+            ),
+          },
+          updatedAt: { timestampValue: nowIso },
+        },
+      }),
+    });
+    return patchRes.ok;
+  } catch {
+    return false;
+  }
+}
+
+interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+}
+
+async function verifyFirebaseIdToken(req: Request): Promise<VerifiedFirebaseUser | null> {
+  const authHeader = req.get('authorization') ?? '';
+  if (!authHeader.toLowerCase().startsWith('bearer ')) return null;
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || idToken.length > 4096) return null;
+
+  const apiKey = getFirebaseWebApiKey();
+  if (!apiKey) return null;
+
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+      }>;
+    };
+    const user = data.users?.[0];
+    if (!user?.localId || !user.email) return null;
+    return {
+      uid: user.localId,
+      email: user.email.trim().toLowerCase(),
+      emailVerified: Boolean(user.emailVerified),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function createRateLimiter(options: { windowMs: number; max: number; keyPrefix: string }) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  const MAX_BUCKETS = 5000;
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    if (buckets.size > MAX_BUCKETS) {
+      for (const [key, entry] of buckets) {
+        if (entry.resetAt <= now) buckets.delete(key);
+      }
+    }
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = `${options.keyPrefix}:${clientIp}`;
+    const existing = buckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      next();
+      return;
+    }
+    if (existing.count >= options.max) {
+      const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: 'Too many requests. Please wait a moment and try again.',
+      });
+      return;
+    }
+    existing.count += 1;
+    next();
+  };
+}
+
+function redactReceiptForUnauthenticatedCaller(
+  receipt: VerifiedPaymentRecord,
+  verifiedUser: VerifiedFirebaseUser | null
+): VerifiedPaymentRecord {
+  const receiptEmail = receipt.email.trim().toLowerCase();
+  if (
+    verifiedUser &&
+    verifiedUser.emailVerified &&
+    receiptEmail &&
+    verifiedUser.email === receiptEmail
+  ) {
+    return receipt;
+  }
+  return {
+    ...receipt,
+    email: '',
+  };
+}
+
 function isValidEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value) && value.length <= 160;
 }
@@ -198,7 +559,7 @@ async function computeVerifiedUpgradeCredit(
   const verifiedRefs: string[] = [];
 
   for (const ref of candidateRefs) {
-    const cached = verifiedPayments.get(ref);
+    const cached = getCachedVerifiedPayment(ref, secretKey);
     if (cached && cached.passType === 'single_land' && cached.targetLandId) {
       const cachedEmail = cached.email.trim().toLowerCase();
       if (normalizedBuyerEmail && cachedEmail && cachedEmail !== normalizedBuyerEmail) {
@@ -282,7 +643,60 @@ async function computeVerifiedUpgradeCredit(
 
 async function startServer() {
   const app = express();
+  const isProd = process.env.NODE_ENV === 'production';
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Security headers for all responses
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.paystack.com")'
+    );
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      res.setHeader(
+        'Content-Security-Policy',
+        [
+          "default-src 'self'",
+          "script-src 'self' 'unsafe-inline' https://js.paystack.co https://apis.google.com https://accounts.google.com https://www.gstatic.com",
+          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          "font-src 'self' data: https://fonts.gstatic.com",
+          "img-src 'self' data: blob: https:",
+          "connect-src 'self' https://api.paystack.co https://checkout.paystack.com https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com",
+          "frame-src 'self' https://checkout.paystack.com https://js.paystack.co https://*.firebaseapp.com https://accounts.google.com",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "frame-ancestors 'none'",
+        ].join('; ')
+      );
+    }
+    next();
+  });
+
+  const configRateLimit = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 120,
+    keyPrefix: 'paystack-config',
+  });
+  const initRateLimit = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    keyPrefix: 'paystack-init',
+  });
+  const verifyRateLimit = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    keyPrefix: 'paystack-verify',
+  });
+  const restoreRateLimit = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    keyPrefix: 'paystack-restore',
+  });
 
   // Paystack Webhook endpoint (raw body required for HMAC-SHA512 verification)
   app.post(
@@ -394,7 +808,7 @@ async function startServer() {
   app.use('/api', express.json({ limit: '32kb' }));
 
   // Public Paystack readiness + server-authoritative pay-as-you-go pass catalog
-  app.get('/api/paystack/config', (_req: Request, res: Response) => {
+  app.get('/api/paystack/config', configRateLimit, (_req: Request, res: Response) => {
     const secretKey = getPaystackSecretKey();
     const mode = getPaystackMode(secretKey);
 
@@ -420,7 +834,7 @@ async function startServer() {
   });
 
   // Initialize a one-time Paystack Pay-As-You-Go transaction
-  app.post('/api/paystack/initialize', async (req: Request, res: Response) => {
+  app.post('/api/paystack/initialize', initRateLimit, async (req: Request, res: Response) => {
     const secretKey = getPaystackSecretKey();
     if (!secretKey) {
       res.status(503).json({
@@ -574,20 +988,24 @@ async function startServer() {
   });
 
   // Verify a one-time Paystack transaction server-side before unlocking the pass
-  app.get('/api/paystack/verify/:reference', async (req: Request, res: Response) => {
+  app.get('/api/paystack/verify/:reference', verifyRateLimit, async (req: Request, res: Response) => {
     const reference = req.params.reference ?? '';
     if (!isValidReference(reference)) {
       res.status(400).json({ error: 'Invalid payment reference format.' });
       return;
     }
 
-    const cached = verifiedPayments.get(reference);
+    const secretKey = getPaystackSecretKey();
+    const verifiedUser = await verifyFirebaseIdToken(req);
+    const cached = getCachedVerifiedPayment(reference, secretKey);
     if (cached) {
+      if (verifiedUser?.emailVerified) {
+        await syncVerifiedPaymentToFirestore(verifiedUser.uid, cached);
+      }
       res.json({ verified: true, payment: cached });
       return;
     }
 
-    const secretKey = getPaystackSecretKey();
     if (!secretKey) {
       res.status(503).json({
         code: 'PAYSTACK_NOT_CONFIGURED',
@@ -719,6 +1137,9 @@ async function startServer() {
 
       cacheVerifiedPayment(record);
       pendingCheckouts.delete(record.reference);
+      if (verifiedUser?.emailVerified) {
+        await syncVerifiedPaymentToFirestore(verifiedUser.uid, record);
+      }
       res.json({ verified: true, payment: record });
     } catch {
       res.status(502).json({
@@ -728,8 +1149,8 @@ async function startServer() {
     }
   });
 
-  // Restore purchases without login using either the buyer's email address or a Paystack reference
-  app.post('/api/paystack/restore', async (req: Request, res: Response) => {
+  // Restore purchases using a signed-in verified parent email or a Paystack receipt reference
+  app.post('/api/paystack/restore', restoreRateLimit, async (req: Request, res: Response) => {
     const body = req.body as { query?: unknown };
     const rawQuery = typeof body.query === 'string' ? body.query.trim() : '';
     if (!rawQuery) {
@@ -740,12 +1161,32 @@ async function startServer() {
     }
 
     const secretKey = getPaystackSecretKey();
+    const activeMode = getPaystackMode(secretKey);
+    const verifiedUser = await verifyFirebaseIdToken(req);
     const isEmailQuery = rawQuery.includes('@');
 
     if (isEmailQuery) {
       const normalizedEmail = rawQuery.toLowerCase();
       if (!isValidEmail(normalizedEmail)) {
         res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+
+      if (!verifiedUser || !verifiedUser.emailVerified) {
+        res.status(401).json({
+          restored: false,
+          error:
+            'Please sign in with your verified parent email to restore passes by email, or enter your Paystack receipt reference (e.g. NMQ_...).',
+        });
+        return;
+      }
+
+      if (verifiedUser.email !== normalizedEmail) {
+        res.status(403).json({
+          restored: false,
+          error:
+            'You can only restore by email for the signed-in parent account. To restore another receipt, paste the Paystack receipt reference (e.g. NMQ_...).',
+        });
         return;
       }
 
@@ -774,6 +1215,7 @@ async function startServer() {
                   passType?: unknown;
                   targetLandId?: unknown;
                   creditAppliedNaira?: unknown;
+                  creditedReferences?: unknown;
                   learnerName?: unknown;
                 };
               }>;
@@ -815,24 +1257,29 @@ async function startServer() {
                       mode: getPaystackMode(secretKey) === 'live' ? 'live' : 'test',
                     });
                   }
-                } else if (pType === 'full_quest' && tx.amount >= SINGLE_LAND_KOBO) {
-                  const creditNum =
-                    typeof tx.metadata?.creditAppliedNaira === 'number'
-                      ? tx.metadata.creditAppliedNaira
-                      : 0;
-                  cacheVerifiedPayment({
-                    reference: tx.reference,
-                    passType: 'full_quest',
-                    passName: 'Full Quest Pass (All 10 Lands)',
-                    amountNaira: Math.round(tx.amount / 100),
-                    creditAppliedNaira: creditNum,
-                    currency: 'NGN',
-                    email: tx.customer?.email ?? normalizedEmail,
-                    ...(txLearner ? { learnerName: txLearner } : {}),
-                    channel: tx.channel ?? 'card',
-                    paidAt: tx.paid_at ?? new Date().toISOString(),
-                    mode: getPaystackMode(secretKey) === 'live' ? 'live' : 'test',
-                  });
+                } else if (pType === 'full_quest') {
+                  const credit = await computeVerifiedUpgradeCredit(
+                    tx.metadata?.creditedReferences,
+                    secretKey,
+                    tx.customer?.email
+                  );
+                  const requiredKobo =
+                    Math.max(SINGLE_LAND_NAIRA, FULL_QUEST_NAIRA - credit.creditNaira) * 100;
+                  if (tx.amount >= requiredKobo) {
+                    cacheVerifiedPayment({
+                      reference: tx.reference,
+                      passType: 'full_quest',
+                      passName: 'Full Quest Pass (All 10 Lands)',
+                      amountNaira: Math.round(tx.amount / 100),
+                      creditAppliedNaira: credit.creditNaira,
+                      currency: 'NGN',
+                      email: tx.customer?.email ?? normalizedEmail,
+                      ...(txLearner ? { learnerName: txLearner } : {}),
+                      channel: tx.channel ?? 'card',
+                      paidAt: tx.paid_at ?? new Date().toISOString(),
+                      mode: activeMode === 'live' ? 'live' : 'test',
+                    });
+                  }
                 }
               }
             }
@@ -843,7 +1290,9 @@ async function startServer() {
       }
 
       const matched = Array.from(verifiedPayments.values()).filter(
-        (r) => r.email.trim().toLowerCase() === normalizedEmail
+        (r) =>
+          r.email.trim().toLowerCase() === normalizedEmail &&
+          (activeMode === 'unconfigured' || r.mode === activeMode)
       );
 
       if (matched.length === 0) {
@@ -853,6 +1302,10 @@ async function startServer() {
             'No verified Paystack passes were found for that email address. You can also paste your Paystack receipt reference (e.g. NMQ_...).',
         });
         return;
+      }
+
+      for (const receipt of matched) {
+        await syncVerifiedPaymentToFirestore(verifiedUser.uid, receipt);
       }
 
       const latestLearnerName = [...matched]
@@ -875,12 +1328,16 @@ async function startServer() {
       return;
     }
 
-    const cached = verifiedPayments.get(rawQuery);
+    const cached = getCachedVerifiedPayment(rawQuery, secretKey);
     if (cached) {
+      if (verifiedUser?.emailVerified) {
+        await syncVerifiedPaymentToFirestore(verifiedUser.uid, cached);
+      }
+      const safeReceipt = redactReceiptForUnauthenticatedCaller(cached, verifiedUser);
       res.json({
         restored: true,
-        receipts: [cached],
-        ...(cached.learnerName ? { learnerName: cached.learnerName } : {}),
+        receipts: [safeReceipt],
+        ...(safeReceipt.learnerName ? { learnerName: safeReceipt.learnerName } : {}),
       });
       return;
     }
@@ -915,6 +1372,7 @@ async function startServer() {
             passType?: unknown;
             targetLandId?: unknown;
             creditAppliedNaira?: unknown;
+            creditedReferences?: unknown;
             learnerName?: unknown;
           };
         };
@@ -940,6 +1398,9 @@ async function startServer() {
       const passType = tx.metadata.passType;
       let targetLandId: PaidLandId | undefined;
       let passName = 'Full Quest Pass (All 10 Lands)';
+      let requiredAmountKobo = SINGLE_LAND_KOBO;
+      let creditAppliedNaira = 0;
+
       if (passType === 'single_land') {
         if (!isPaidLandId(tx.metadata.targetLandId)) {
           res.status(400).json({ restored: false, error: 'Invalid land in transaction metadata.' });
@@ -947,6 +1408,30 @@ async function startServer() {
         }
         targetLandId = tx.metadata.targetLandId;
         passName = `Land Pass: ${PAID_LANDS[targetLandId]}`;
+        requiredAmountKobo = SINGLE_LAND_KOBO;
+      } else {
+        const pending = pendingCheckouts.get(rawQuery);
+        if (pending && pending.passType === 'full_quest') {
+          requiredAmountKobo = pending.expectedAmountKobo;
+          creditAppliedNaira = pending.creditAppliedNaira;
+        } else {
+          const credit = await computeVerifiedUpgradeCredit(
+            tx.metadata?.creditedReferences,
+            secretKey,
+            tx.customer?.email
+          );
+          creditAppliedNaira = credit.creditNaira;
+          requiredAmountKobo =
+            Math.max(SINGLE_LAND_NAIRA, FULL_QUEST_NAIRA - creditAppliedNaira) * 100;
+        }
+      }
+
+      if (tx.amount < requiredAmountKobo) {
+        res.status(400).json({
+          restored: false,
+          error: 'Paid amount does not match the required pass price.',
+        });
+        return;
       }
 
       const txLearner =
@@ -960,23 +1445,24 @@ async function startServer() {
         passName,
         ...(targetLandId ? { targetLandId } : {}),
         amountNaira: Math.round(tx.amount / 100),
-        creditAppliedNaira:
-          typeof tx.metadata?.creditAppliedNaira === 'number'
-            ? tx.metadata.creditAppliedNaira
-            : 0,
+        creditAppliedNaira,
         currency: 'NGN',
         email: tx.customer?.email ?? '',
         ...(txLearner ? { learnerName: txLearner } : {}),
         channel: tx.channel ?? 'card',
         paidAt: tx.paid_at ?? new Date().toISOString(),
-        mode: getPaystackMode(secretKey) === 'live' ? 'live' : 'test',
+        mode: activeMode === 'live' ? 'live' : 'test',
       };
 
       cacheVerifiedPayment(record);
+      if (verifiedUser?.emailVerified) {
+        await syncVerifiedPaymentToFirestore(verifiedUser.uid, record);
+      }
+      const safeReceipt = redactReceiptForUnauthenticatedCaller(record, verifiedUser);
       res.json({
         restored: true,
-        receipts: [record],
-        ...(record.learnerName ? { learnerName: record.learnerName } : {}),
+        receipts: [safeReceipt],
+        ...(safeReceipt.learnerName ? { learnerName: safeReceipt.learnerName } : {}),
       });
     } catch {
       res.status(502).json({
@@ -987,7 +1473,6 @@ async function startServer() {
   });
 
   // Mount Vite dev middleware or serve production build
-  const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

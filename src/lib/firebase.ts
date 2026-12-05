@@ -252,6 +252,15 @@ export async function reloadCurrentAuthUser(): Promise<User | null> {
   return auth.currentUser;
 }
 
+export async function getCurrentFirebaseIdToken(): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  try {
+    return await auth.currentUser.getIdToken();
+  } catch {
+    return null;
+  }
+}
+
 export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
 }
@@ -462,7 +471,7 @@ export function clearStoredActiveSession(): void {
 export async function claimSingleDeviceSession(
   user: User,
   activeChildId: string,
-  entitlements: FamilyEntitlements,
+  _entitlements: FamilyEntitlements,
   options?: { forceTakeover?: boolean }
 ): Promise<string> {
   const safeUid = sanitizeId(user.uid, user.uid);
@@ -482,9 +491,9 @@ export async function claimSingleDeviceSession(
           displayName: (user.displayName ?? '').trim().slice(0, 80),
           photoURL: (user.photoURL ?? '').trim().slice(0, 500),
           activeChildId: sanitizeId(activeChildId, 'default-neema'),
-          unlockedLandIds: sanitizeLandIds(entitlements.unlockedLandIds),
-          hasFullQuestPass: Boolean(entitlements.hasFullQuestPass),
-          fullQuestExpiresAt: (entitlements.fullQuestExpiresAt ?? '').slice(0, 64),
+          unlockedLandIds: ['number'],
+          hasFullQuestPass: false,
+          fullQuestExpiresAt: '',
           activeDeviceId: deviceId,
           activeSessionId: newSessionId,
           activeDeviceLabel: deviceLabel,
@@ -694,20 +703,17 @@ export function subscribeToUserSession(
 export async function ensureFirebaseUserAccount(
   user: User,
   activeChildId: string,
-  entitlements: FamilyEntitlements
+  _entitlements: FamilyEntitlements
 ): Promise<void> {
   const safeUid = sanitizeId(user.uid, user.uid);
   const userPath = `users/${safeUid}`;
   const userRef = doc(db, 'users', safeUid);
 
-  const basePayload = {
+  const profilePayload = {
     email: (user.email ?? '').trim().slice(0, 160),
     displayName: (user.displayName ?? '').trim().slice(0, 80),
     photoURL: (user.photoURL ?? '').trim().slice(0, 500),
     activeChildId: sanitizeId(activeChildId, 'default-neema'),
-    unlockedLandIds: sanitizeLandIds(entitlements.unlockedLandIds),
-    hasFullQuestPass: Boolean(entitlements.hasFullQuestPass),
-    fullQuestExpiresAt: (entitlements.fullQuestExpiresAt ?? '').slice(0, 64),
     updatedAt: serverTimestamp(),
   };
 
@@ -719,7 +725,10 @@ export async function ensureFirebaseUserAccount(
       setStoredActiveSession(safeUid, sessionId);
       await setDoc(userRef, {
         uid: safeUid,
-        ...basePayload,
+        ...profilePayload,
+        unlockedLandIds: ['number'],
+        hasFullQuestPass: false,
+        fullQuestExpiresAt: '',
         activeDeviceId: getOrCreateDeviceId(),
         activeSessionId: sessionId,
         activeDeviceLabel: getDeviceLabel(),
@@ -737,13 +746,13 @@ export async function ensureFirebaseUserAccount(
           getStoredActiveSession(safeUid) ?? generateUniqueToken('ses');
         setStoredActiveSession(safeUid, sessionId);
         await updateDoc(userRef, {
-          ...basePayload,
+          ...profilePayload,
           activeDeviceId: getOrCreateDeviceId(),
           activeSessionId: sessionId,
           activeDeviceLabel: getDeviceLabel(),
         });
       } else {
-        await updateDoc(userRef, basePayload);
+        await updateDoc(userRef, profilePayload);
       }
     }
   } catch (error) {
@@ -821,39 +830,11 @@ export async function deleteFirebaseChild(
 }
 
 export async function saveFirebaseReceipts(
-  userId: string,
-  receipts: PaymentReceipt[]
+  _userId: string,
+  _receipts: PaymentReceipt[]
 ): Promise<void> {
-  const safeUid = sanitizeId(userId, userId);
-  for (const receipt of receipts) {
-    const safeRefId = sanitizeId(receipt.reference, '');
-    if (safeRefId.length < 8 || safeRefId.length > 80) continue;
-    const receiptPath = `users/${safeUid}/receipts/${safeRefId}`;
-    const docRef = doc(db, 'users', safeUid, 'receipts', safeRefId);
-    try {
-      const existing = await getDoc(docRef);
-      if (!existing.exists()) {
-        await setDoc(docRef, {
-          reference: safeRefId,
-          ownerId: safeUid,
-          passType: receipt.passType === 'full_quest' ? 'full_quest' : 'single_land',
-          passName: receipt.passName.slice(0, 120) || 'Maths Pass',
-          targetLandId: (receipt.targetLandId ?? '').slice(0, 32),
-          amountNaira: Math.max(0, Math.round(receipt.amountNaira)),
-          creditAppliedNaira: Math.max(0, Math.round(receipt.creditAppliedNaira)),
-          currency: 'NGN',
-          email: (receipt.email ?? '').slice(0, 160),
-          channel: (receipt.channel || 'card').slice(0, 32),
-          paidAt: (receipt.paidAt || new Date().toISOString()).slice(0, 64),
-          expiresAt: (receipt.expiresAt ?? '').slice(0, 64),
-          mode: receipt.mode === 'live' ? 'live' : 'test',
-          createdAt: serverTimestamp(),
-        });
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, receiptPath);
-    }
-  }
+  // Payment receipts and pass entitlements are written server-side by
+  // /api/paystack/verify and /api/paystack/restore to prevent client-side tampering.
 }
 
 export async function loadFirebaseFamilyData(userId: string): Promise<{

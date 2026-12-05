@@ -1,3 +1,4 @@
+import { getCurrentFirebaseIdToken } from '../lib/firebase';
 import type { PaidLandId, PassType, PaymentReceipt } from '../types/quest';
 
 export interface PaystackConfigResponse {
@@ -147,9 +148,15 @@ export async function initializePaystackTransaction(params: {
 export async function verifyPaystackTransaction(
   reference: string
 ): Promise<PaymentReceipt> {
+  const idToken = await getCurrentFirebaseIdToken();
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+
   const res = await fetch(`/api/paystack/verify/${encodeURIComponent(reference)}`, {
     method: 'GET',
-    headers: { Accept: 'application/json' },
+    headers,
   });
 
   const data = (await res.json()) as {
@@ -169,12 +176,18 @@ export async function restorePaystackPurchases(query: string): Promise<{
   receipts: PaymentReceipt[];
   learnerName?: string;
 }> {
+  const idToken = await getCurrentFirebaseIdToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+
   const res = await fetch('/api/paystack/restore', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
+    headers,
     body: JSON.stringify({ query }),
   });
 

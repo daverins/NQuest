@@ -229,8 +229,8 @@ service cloud.firestore {
         data.reference.size() <= 80 &&
         data.reference.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.ownerId is string &&
-        data.ownerId == request.auth.uid &&
         data.ownerId == userId &&
+        isValidId(data.ownerId) &&
         data.passType is string &&
         (data.passType == 'single_land' || data.passType == 'full_quest') &&
         data.passName is string &&
@@ -280,10 +280,18 @@ service cloud.firestore {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
       allow create: if isValidId(userId) &&
-        (isOwner(userId) || isAdmin()) &&
         isValidUserAccount(incoming(), userId) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().unlockedLandIds == ['number'] &&
+            incoming().hasFullQuestPass == false &&
+            incoming().fullQuestExpiresAt == ''
+          )
+        );
       allow update: if isValidId(userId) &&
         isValidUserAccount(incoming(), userId) &&
         incoming().uid == existing().uid &&
@@ -301,12 +309,6 @@ service cloud.firestore {
                 'updatedAt'
               ]) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'unlockedLandIds',
-                'hasFullQuestPass',
-                'fullQuestExpiresAt',
-                'updatedAt'
-              ]) ||
-              incoming().diff(existing()).affectedKeys().hasOnly([
                 'activeDeviceId',
                 'activeSessionId',
                 'activeDeviceLabel',
@@ -317,19 +319,6 @@ service cloud.firestore {
                 'displayName',
                 'photoURL',
                 'activeChildId',
-                'unlockedLandIds',
-                'hasFullQuestPass',
-                'fullQuestExpiresAt',
-                'updatedAt'
-              ]) ||
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'email',
-                'displayName',
-                'photoURL',
-                'activeChildId',
-                'unlockedLandIds',
-                'hasFullQuestPass',
-                'fullQuestExpiresAt',
                 'activeDeviceId',
                 'activeSessionId',
                 'activeDeviceLabel',
@@ -340,10 +329,6 @@ service cloud.firestore {
           (
             isAdmin() &&
             (
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'activeChildId',
-                'updatedAt'
-              ]) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'unlockedLandIds',
                 'hasFullQuestPass',
@@ -394,10 +379,8 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (
-            (isOwner(userId) && hasValidParentAccount(userId)) ||
-            (isAdmin() && exists(/databases/$(database)/documents/users/$(userId)))
-          ) &&
+          isOwner(userId) &&
+          hasValidParentAccount(userId) &&
           (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name',
@@ -421,10 +404,8 @@ service cloud.firestore {
           );
         allow delete: if isValidId(userId) &&
           isValidId(childId) &&
-          (
-            (isOwner(userId) && hasValidParentAccount(userId)) ||
-            (isAdmin() && exists(/databases/$(database)/documents/users/$(userId)))
-          );
+          isOwner(userId) &&
+          hasValidParentAccount(userId);
       }
 
       match /receipts/{receiptId} {
@@ -437,10 +418,10 @@ service cloud.firestore {
         allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || isAdmin();
         allow create: if isValidId(userId) &&
           isValidId(receiptId) &&
-          isOwner(userId) &&
+          isAdmin() &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
           isValidPaymentReceipt(incoming(), userId, receiptId) &&
-          incoming().createdAt == request.time &&
-          hasValidParentAccount(userId);
+          incoming().createdAt == request.time;
         allow update: if false;
         allow delete: if false;
       }
