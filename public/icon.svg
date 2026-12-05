@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6D35D8"/>
+      <stop offset="100%" stop-color="#4B1FA8"/>
+    </linearGradient>
+    <linearGradient id="wing" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFD166"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="196" fill="#FFFFFF" fill-opacity="0.12"/>
+  <!-- Butterfly upper wings -->
+  <ellipse cx="176" cy="212" rx="88" ry="72" transform="rotate(-18 176 212)" fill="url(#wing)" stroke="#FFFFFF" stroke-width="10"/>
+  <ellipse cx="336" cy="212" rx="88" ry="72" transform="rotate(18 336 212)" fill="url(#wing)" stroke="#FFFFFF" stroke-width="10"/>
+  <!-- Butterfly lower wings -->
+  <ellipse cx="192" cy="318" rx="64" ry="54" transform="rotate(15 192 318)" fill="#F472B6" stroke="#FFFFFF" stroke-width="10"/>
+  <ellipse cx="320" cy="318" rx="64" ry="54" transform="rotate(-15 320 318)" fill="#F472B6" stroke="#FFFFFF" stroke-width="10"/>
+  <!-- Sparkle dots -->
+  <circle cx="174" cy="208" r="22" fill="#FFFFFF" fill-opacity="0.85"/>
+  <circle cx="338" cy="208" r="22" fill="#FFFFFF" fill-opacity="0.85"/>
+  <!-- Butterfly body -->
+  <rect x="236" y="160" width="40" height="196" rx="20" fill="#1D1A3F" stroke="#FFFFFF" stroke-width="6"/>
+  <path d="M248 164 Q216 112 188 122" stroke="#FFD166" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <path d="M264 164 Q296 112 324 122" stroke="#FFD166" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <circle cx="188" cy="122" r="10" fill="#FFD166"/>
+  <circle cx="324" cy="122" r="10" fill="#FFD166"/>
+</svg>

@@ -1,0 +1,6 @@
+{
+  "name": "Neema's Maths Quest",
+  "description": "Ages 3–9 interactive maths adventure across 10 themed lands with Mimi the butterfly, Brick Castle rewards, land exams, and light/dark themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

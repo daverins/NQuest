@@ -1,0 +1,340 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated parent or guardian account synced via Google Sign-In, storing active learner ID and unlocked land entitlements.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address.",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Google account display name.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Google profile avatar URL.",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "activeChildId": {
+          "type": "string",
+          "description": "Currently selected learner profile document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unlockedLandIds": {
+          "type": "array",
+          "description": "Allowlisted Maths Land IDs unlocked for this family (max 10)."
+        },
+        "hasFullQuestPass": {
+          "type": "boolean",
+          "description": "Whether the Forever Full Quest Pass is active."
+        },
+        "fullQuestExpiresAt": {
+          "type": "string",
+          "description": "ISO timestamp if time-bounded, or empty string for lifetime access.",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "activeDeviceId": {
+          "type": "string",
+          "description": "Unique persistent device identifier currently holding the single active sign-in session, or empty string if signed out.",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "activeSessionId": {
+          "type": "string",
+          "description": "Unique session token for the active sign-in, or empty string if signed out.",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "activeDeviceLabel": {
+          "type": "string",
+          "description": "Human-readable browser/device label holding the active session, or empty string.",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "photoURL",
+        "activeChildId",
+        "unlockedLandIds",
+        "hasFullQuestPass",
+        "fullQuestExpiresAt",
+        "activeDeviceId",
+        "activeSessionId",
+        "activeDeviceLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChildProfile": {
+      "title": "ChildProfile",
+      "description": "Learner profile under a parent user account, storing Nursery and Primary 3 progress.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Child profile document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Parent Firebase Auth UID owning this child profile.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Learner display name.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "ageGroup": {
+          "type": "string",
+          "enum": ["nursery", "primary"],
+          "description": "Learning mode (nursery or primary)."
+        },
+        "primaryGrade": {
+          "type": "integer",
+          "description": "Primary grade track (1, 2, or 3)."
+        },
+        "avatarColor": {
+          "type": "string",
+          "description": "Tailwind background class for learner avatar badge.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "levelStars": {
+          "type": "object",
+          "description": "Map of grade-scoped level key to star count (0-3)."
+        },
+        "examPassed": {
+          "type": "object",
+          "description": "Map of grade-scoped land ID to boolean exam completion."
+        },
+        "collectedBricks": {
+          "type": "array",
+          "description": "List of earned Brick Tower reward objects (max 180 across grades)."
+        },
+        "landStats": {
+          "type": "object",
+          "description": "Per-land accuracy and practice summary stats."
+        },
+        "nurseryStars": {
+          "type": "object",
+          "description": "Map of nursery playground ID to earned stars."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "ageGroup",
+        "primaryGrade",
+        "avatarColor",
+        "levelStars",
+        "examPassed",
+        "collectedBricks",
+        "landStats",
+        "nurseryStars",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentReceipt": {
+      "title": "PaymentReceipt",
+      "description": "Paystack NGN receipt record associated with a signed-in parent account.",
+      "type": "object",
+      "properties": {
+        "reference": {
+          "type": "string",
+          "description": "Paystack transaction reference matching the document ID.",
+          "minLength": 8,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Parent Firebase Auth UID owning this receipt.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "passType": {
+          "type": "string",
+          "enum": ["single_land", "full_quest"],
+          "description": "Pass category."
+        },
+        "passName": {
+          "type": "string",
+          "description": "Human-readable pass title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "targetLandId": {
+          "type": "string",
+          "description": "Unlocked land ID for single_land passes, or empty string.",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "amountNaira": {
+          "type": "integer",
+          "description": "Amount paid in NGN."
+        },
+        "creditAppliedNaira": {
+          "type": "integer",
+          "description": "Upgrade credit applied in NGN."
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["NGN"],
+          "description": "Currency code."
+        },
+        "email": {
+          "type": "string",
+          "description": "Receipt email address.",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "channel": {
+          "type": "string",
+          "description": "Payment channel.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "paidAt": {
+          "type": "string",
+          "description": "ISO timestamp when transaction succeeded.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "expiresAt": {
+          "type": "string",
+          "description": "ISO expiration timestamp for Full Quest Pass, or empty string.",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["test", "live"],
+          "description": "Paystack environment mode."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "reference",
+        "ownerId",
+        "passType",
+        "passName",
+        "targetLandId",
+        "amountNaira",
+        "creditAppliedNaira",
+        "currency",
+        "email",
+        "channel",
+        "paidAt",
+        "expiresAt",
+        "mode",
+        "createdAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized application administrator granted read access to family accounts and restricted pass/session support actions.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private parent/guardian account profile and unlocked land entitlements (readable by owner and admins)."
+    },
+    "/users/{userId}/children/{childId}": {
+      "schema": { "$ref": "#/entities/ChildProfile" },
+      "description": "Child learner profiles and maths progress belonging to the parent user (readable by owner and admins)."
+    },
+    "/users/{userId}/receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/PaymentReceipt" },
+      "description": "Immutable Paystack NGN payment receipts belonging to the parent user (readable by owner and admins)."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Role directory of authorized admins managed exclusively by the root admin."
+    }
+  }
+}

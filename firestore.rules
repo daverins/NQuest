@@ -1,0 +1,449 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isRootAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'daverins@gmail.com';
+    }
+
+    function isAdmin() {
+      return isRootAdmin() ||
+        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function hasValidParentAccount(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    function isValidAdminUser(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == adminUid &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'activeChildId',
+          'unlockedLandIds',
+          'hasFullQuestPass',
+          'fullQuestExpiresAt',
+          'activeDeviceId',
+          'activeSessionId',
+          'activeDeviceLabel',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'activeChildId',
+          'unlockedLandIds',
+          'hasFullQuestPass',
+          'fullQuestExpiresAt',
+          'activeDeviceId',
+          'activeSessionId',
+          'activeDeviceLabel',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.email is string &&
+        data.email.size() <= 160 &&
+        data.displayName is string &&
+        data.displayName.size() <= 80 &&
+        data.photoURL is string &&
+        data.photoURL.size() <= 500 &&
+        isValidId(data.activeChildId) &&
+        data.unlockedLandIds is list &&
+        data.unlockedLandIds.size() >= 1 &&
+        data.unlockedLandIds.size() <= 10 &&
+        data.unlockedLandIds[0] is string &&
+        data.unlockedLandIds.hasOnly([
+          'number',
+          'plus',
+          'minus',
+          'times',
+          'sharing',
+          'fraction',
+          'naira',
+          'clock',
+          'measuring',
+          'shape'
+        ]) &&
+        data.hasFullQuestPass is bool &&
+        data.fullQuestExpiresAt is string &&
+        data.fullQuestExpiresAt.size() <= 64 &&
+        data.activeDeviceId is string &&
+        data.activeDeviceId.size() <= 64 &&
+        data.activeDeviceId.matches('^[a-zA-Z0-9_\\-]*$') &&
+        data.activeSessionId is string &&
+        data.activeSessionId.size() <= 64 &&
+        data.activeSessionId.matches('^[a-zA-Z0-9_\\-]*$') &&
+        data.activeDeviceLabel is string &&
+        data.activeDeviceLabel.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChildProfile(data, userId, childId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'name',
+          'ageGroup',
+          'primaryGrade',
+          'avatarColor',
+          'levelStars',
+          'examPassed',
+          'collectedBricks',
+          'landStats',
+          'nurseryStars',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'name',
+          'ageGroup',
+          'primaryGrade',
+          'avatarColor',
+          'levelStars',
+          'examPassed',
+          'collectedBricks',
+          'landStats',
+          'nurseryStars',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.id is string &&
+        data.id == childId &&
+        isValidId(data.id) &&
+        data.ownerId is string &&
+        data.ownerId == userId &&
+        isValidId(data.ownerId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 40 &&
+        data.ageGroup is string &&
+        (data.ageGroup == 'nursery' || data.ageGroup == 'primary') &&
+        data.primaryGrade is int &&
+        data.primaryGrade >= 1 &&
+        data.primaryGrade <= 3 &&
+        data.avatarColor is string &&
+        data.avatarColor.size() >= 1 &&
+        data.avatarColor.size() <= 64 &&
+        data.levelStars is map &&
+        data.levelStars.size() <= 160 &&
+        data.examPassed is map &&
+        data.examPassed.size() <= 35 &&
+        data.collectedBricks is list &&
+        data.collectedBricks.size() <= 180 &&
+        (data.collectedBricks.size() == 0 || data.collectedBricks[0] is map) &&
+        data.landStats is map &&
+        data.landStats.size() <= 35 &&
+        data.nurseryStars is map &&
+        data.nurseryStars.size() <= 10 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentReceipt(data, userId, receiptId) {
+      return data.keys().hasAll([
+          'reference',
+          'ownerId',
+          'passType',
+          'passName',
+          'targetLandId',
+          'amountNaira',
+          'creditAppliedNaira',
+          'currency',
+          'email',
+          'channel',
+          'paidAt',
+          'expiresAt',
+          'mode',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'reference',
+          'ownerId',
+          'passType',
+          'passName',
+          'targetLandId',
+          'amountNaira',
+          'creditAppliedNaira',
+          'currency',
+          'email',
+          'channel',
+          'paidAt',
+          'expiresAt',
+          'mode',
+          'createdAt'
+        ]) &&
+        data.reference is string &&
+        data.reference == receiptId &&
+        data.reference.size() >= 8 &&
+        data.reference.size() <= 80 &&
+        data.reference.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.passType is string &&
+        (data.passType == 'single_land' || data.passType == 'full_quest') &&
+        data.passName is string &&
+        data.passName.size() >= 1 &&
+        data.passName.size() <= 120 &&
+        data.targetLandId is string &&
+        data.targetLandId.size() <= 32 &&
+        data.amountNaira is int &&
+        data.amountNaira >= 0 &&
+        data.amountNaira <= 10000000 &&
+        data.creditAppliedNaira is int &&
+        data.creditAppliedNaira >= 0 &&
+        data.creditAppliedNaira <= 10000000 &&
+        data.currency is string &&
+        data.currency == 'NGN' &&
+        data.email is string &&
+        data.email.size() <= 160 &&
+        data.channel is string &&
+        data.channel.size() >= 1 &&
+        data.channel.size() <= 32 &&
+        data.paidAt is string &&
+        data.paidAt.size() >= 1 &&
+        data.paidAt.size() <= 64 &&
+        data.expiresAt is string &&
+        data.expiresAt.size() <= 64 &&
+        data.mode is string &&
+        (data.mode == 'test' || data.mode == 'live') &&
+        data.createdAt is timestamp;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isVerifiedUser() && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid) &&
+        isRootAdmin() &&
+        isValidAdminUser(incoming(), adminUid) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(adminUid) &&
+        isRootAdmin() &&
+        isValidAdminUser(incoming(), adminUid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(adminUid) && isRootAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(userId) &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'email',
+                'displayName',
+                'photoURL',
+                'activeChildId',
+                'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'unlockedLandIds',
+                'hasFullQuestPass',
+                'fullQuestExpiresAt',
+                'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'activeDeviceId',
+                'activeSessionId',
+                'activeDeviceLabel',
+                'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'email',
+                'displayName',
+                'photoURL',
+                'activeChildId',
+                'unlockedLandIds',
+                'hasFullQuestPass',
+                'fullQuestExpiresAt',
+                'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'email',
+                'displayName',
+                'photoURL',
+                'activeChildId',
+                'unlockedLandIds',
+                'hasFullQuestPass',
+                'fullQuestExpiresAt',
+                'activeDeviceId',
+                'activeSessionId',
+                'activeDeviceLabel',
+                'updatedAt'
+              ])
+            )
+          ) ||
+          (
+            isAdmin() &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'activeChildId',
+                'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'unlockedLandIds',
+                'hasFullQuestPass',
+                'fullQuestExpiresAt',
+                'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'activeDeviceId',
+                'activeSessionId',
+                'activeDeviceLabel',
+                'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'unlockedLandIds',
+                'hasFullQuestPass',
+                'fullQuestExpiresAt',
+                'activeDeviceId',
+                'activeSessionId',
+                'activeDeviceLabel',
+                'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if false;
+
+      match /children/{childId} {
+        allow get: if isValidId(userId) &&
+          isValidId(childId) &&
+          (
+            (isOwner(userId) && hasValidParentAccount(userId)) ||
+            (isAdmin() && exists(/databases/$(database)/documents/users/$(userId)))
+          );
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId) &&
+          isValidId(childId) &&
+          isValidChildProfile(incoming(), userId, childId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            (isOwner(userId) && hasValidParentAccount(userId)) ||
+            (isAdmin() && exists(/databases/$(database)/documents/users/$(userId)))
+          );
+        allow update: if isValidId(userId) &&
+          isValidId(childId) &&
+          isValidChildProfile(incoming(), userId, childId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (isOwner(userId) && hasValidParentAccount(userId)) ||
+            (isAdmin() && exists(/databases/$(database)/documents/users/$(userId)))
+          ) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'ageGroup',
+              'primaryGrade',
+              'avatarColor',
+              'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'ageGroup',
+              'primaryGrade',
+              'avatarColor',
+              'levelStars',
+              'examPassed',
+              'collectedBricks',
+              'landStats',
+              'nurseryStars',
+              'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(userId) &&
+          isValidId(childId) &&
+          (
+            (isOwner(userId) && hasValidParentAccount(userId)) ||
+            (isAdmin() && exists(/databases/$(database)/documents/users/$(userId)))
+          );
+      }
+
+      match /receipts/{receiptId} {
+        allow get: if isValidId(userId) &&
+          isValidId(receiptId) &&
+          (
+            (isOwner(userId) && hasValidParentAccount(userId)) ||
+            (isAdmin() && exists(/databases/$(database)/documents/users/$(userId)))
+          );
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId) &&
+          isValidId(receiptId) &&
+          isOwner(userId) &&
+          isValidPaymentReceipt(incoming(), userId, receiptId) &&
+          incoming().createdAt == request.time &&
+          hasValidParentAccount(userId);
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}
